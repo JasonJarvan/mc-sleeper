@@ -57,6 +57,17 @@ def is_container_running():
 
 
 def is_server_ready(since_time=None):
+    """Check if server is ready: try actual connection first, then fall back to logs."""
+    # Fast path: try connecting to the MC server port directly
+    try:
+        sock = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+        sock.settimeout(3)
+        sock.connect(("127.0.0.1", SERVER_PORT))
+        sock.close()
+        return True
+    except (OSError, ConnectionError):
+        pass
+    # Slow path: check logs for startup completion message
     if since_time:
         out, _ = run_cmd(f"docker logs --since {since_time} {CONTAINER} 2>&1")
     else:
@@ -149,8 +160,15 @@ class SleeperServer:
             # Server is running — proxy to SERVER_PORT
             self._proxy_connection(conn)
         elif state == STATE_STARTING:
-            # Server is starting — tell player to wait
-            self._send_disconnect(conn, "Server is starting, please wait ~60s and reconnect...")
+            # Server is starting — check if it's actually ready now
+            if is_server_ready():
+                with self._lock:
+                    self.state = STATE_RUNNING
+                    self.idle_since = None
+                log.info("Server confirmed ready on connection, state → RUNNING")
+                self._proxy_connection(conn)
+            else:
+                self._send_disconnect(conn, "Server is starting, please wait ~60s and reconnect...")
         else:
             # Server is stopped — wake it up
             self._send_disconnect(conn, "Server is waking up, please wait ~60s and reconnect...")
